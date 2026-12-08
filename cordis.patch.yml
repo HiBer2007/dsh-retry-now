@@ -1,0 +1,11 @@
+- insert:
+    - id: retry-now
+      name: '@local/dsh-retry-now'
+      # Optional tuning (each key falls back to the code default):
+      #   parkFailures: true    a terminal model-request failure PAUSES the turn and
+      #                         waits for the banner's "continue"; false closes the
+      #                         turn exactly as the shipped loop would.
+      #   subagentPauseMs: 600000
+      #                         how long a delegated subagent's paused request waits
+      #                         for its parent before it closes normally.
+      config: {}

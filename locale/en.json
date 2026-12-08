@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Retry / Continue Model Request",
+    "description": "Adds a round Retry button to the composer tool row while a model response is awaited, and turns a terminal model-request failure (such as an exhausted quota) into a paused turn with a failure banner and a Continue button. A failing subagent no longer blocks its parent: the parent is told at once and can continue the same request in place with the subagent_retry tool. Nothing inserts a user message."
+  }
+}

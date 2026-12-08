@@ -1,0 +1,15 @@
+# Dependencies created by an install, never committed for a linked local bundle.
+node_modules/
+pnpm-lock.yaml
+
+# Local artefacts, logs, and editor leftovers.
+*.log
+*.bak
+*.bak-*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Scratch output from the asar-cache used by the end-to-end test.
+test/.cache/

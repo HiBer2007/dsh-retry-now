@@ -1,0 +1,50 @@
+{
+  "name": "@local/dsh-retry-now",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Composer button, paused-turn banner, and subagent_retry tool that retry or continue the model request a Session or a delegated subagent was waiting on, inside the same turn and without adding a user message.",
+  "license": "LGPL-3.0-only",
+  "author": "HiBer2007",
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/HiBer2007/dsh-retry-now.git"
+  },
+  "homepage": "https://github.com/HiBer2007/dsh-retry-now#readme",
+  "bugs": {
+    "url": "https://github.com/HiBer2007/dsh-retry-now/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "retry",
+    "resume",
+    "subagent",
+    "quota",
+    "windows"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}
