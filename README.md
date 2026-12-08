@@ -148,6 +148,6 @@ node test/loop.e2e.mjs         # 集成：用桌面版 app.asar 里的真实 age
 
 ## 许可证
 
-GNU Lesser General Public License v3.0（SPDX：`LGPL-3.0-only`），全文见 [LICENSE](LICENSE)。
+GNU Lesser General Public License v3.0（SPDX：`LGPL-3.0-only`）——全文见 [LICENSE](LICENSE)，版权与「无担保」声明见 [NOTICE](NOTICE)。
 
 Copyright (C) 2026 HiBer2007
