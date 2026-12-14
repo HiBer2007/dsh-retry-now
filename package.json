@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-retry-now",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "type": "module",
   "description": "Composer button, paused-turn banner, and subagent_retry tool that retry or continue the model request a Session or a delegated subagent was waiting on, inside the same turn and without adding a user message.",
@@ -40,11 +40,15 @@
     "LICENSE"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   }
 }

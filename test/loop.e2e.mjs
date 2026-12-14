@@ -18,7 +18,7 @@
 // DSH_RETRY_NOW_MODULES at an existing `.../dsh/node_modules` directory to skip
 // extraction (a source checkout or an earlier run).
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -37,10 +37,20 @@ const DEFAULT_ASAR = path.join(
 )
 
 /** Prefixes the harness needs: the Harness packages plus the one bare dependency they import. */
-const PREFIXES = ['dsh/node_modules/@deepseek-ai', 'dsh/node_modules/zod']
+const PREFIXES = ['dsh/node_modules/@deepseek-ai', 'dsh/node_modules/zod', 'dsh/package.json']
 
 /**
- * Resolve (extracting once when needed) the directory that holds the shipped packages.
+ * Identify one archive build, so a DSH update invalidates the extracted cache.
+ * @param archive - absolute path to the `.asar` file.
+ * @returns size and modification time as one comparable string.
+ */
+function archiveStamp(archive) {
+  const info = statSync(archive)
+  return `${info.size}:${Math.trunc(info.mtimeMs)}`
+}
+
+/**
+ * Resolve (extracting once per archive build) the directory that holds the shipped packages.
  * @returns the `.../dsh/node_modules` directory.
  */
 function resolveModules() {
@@ -56,10 +66,23 @@ function resolveModules() {
   if (!existsSync(archive)) throw new Error(`no Harness archive at ${archive}; pass --asar <path>`)
   const cache = path.join(tmpdir(), 'dsh-retry-now-e2e')
   const modules = path.join(cache, 'dsh', 'node_modules')
-  if (!existsSync(path.join(modules, '@deepseek-ai', 'dsh-agent-loop'))) {
+  const stampFile = path.join(cache, 'asar-stamp.txt')
+  const stamp = archiveStamp(archive)
+  const cached =
+    existsSync(path.join(modules, '@deepseek-ai', 'dsh-agent-loop')) &&
+    existsSync(stampFile) &&
+    readFileSync(stampFile, 'utf8').trim() === stamp
+  if (!cached) {
+    rmSync(cache, { recursive: true, force: true })
     log('extracting Harness packages from', archive)
     const written = extract(archive, cache, PREFIXES)
+    writeFileSync(stampFile, `${stamp}\n`)
     log('extracted', written, 'files into', cache)
+  }
+  const manifest = path.join(cache, 'dsh', 'package.json')
+  if (existsSync(manifest)) {
+    const pkg = JSON.parse(readFileSync(manifest, 'utf8'))
+    log('testing against', `${pkg.name}@${pkg.version}`)
   }
   return modules
 }
@@ -74,6 +97,9 @@ const { default: SessionProjectionRegistry } = await import(libOf('dsh-session-p
 const { default: AgentRegistry } = await import(libOf('dsh-agent'))
 const { default: SystemPrompt } = await import(libOf('dsh-system-prompt'))
 const { default: ToolRuntime } = await import(libOf('dsh-tools'))
+// rc.5 moved tool execution behind a selected executor: the agent loop now
+// refuses to start a step until one is loaded, so the composition must include it.
+const nativeExecutor = await import(libOf('dsh-tool-executor-native'))
 const { default: AgentLoop } = await import(libOf('dsh-agent-loop'))
 const { default: CommandRuntime } = await import(libOf('dsh-commands'))
 
@@ -189,6 +215,7 @@ const mounted = [
   ['agents', AgentRegistry],
   ['systemPrompt', SystemPrompt],
   ['tools', ToolRuntime],
+  ['tool-executor', { apply: nativeExecutor.apply, inject: nativeExecutor.inject }],
   ['commands', CommandRuntime],
   ['agentLoop', AgentLoop],
   ['fake-adapter', () => void app.llm.registerAdapter(['fake'], adapter)],

@@ -170,12 +170,44 @@ window.__ModuleLoader__.load({
       // The button's copy arrives through the slot kit: `locale: NS` on the
       // registration binds `t` for its occupant, so nothing to bind here.
 
+      /**
+       * What the running page actually did: registration flags, commit counts,
+       * and the last commit time. It drives nothing — the read-only Inspect
+       * Provider below reads it, so a DSH upgrade can be checked (seat renamed?
+       * prop gone? projection still wired?) without a browser devtools session.
+       */
+      const evidence = {
+        buttonRegistered: false,
+        bannerRegistered: false,
+        buttonCommits: 0,
+        buttonVisibleCommits: 0,
+        bannerCommits: 0,
+        bannerWaitingCommits: 0,
+        lastCommitAt: 0,
+      }
+      const markCommit = (kind, visible) => {
+        evidence.lastCommitAt = Date.now()
+        if (kind === 'button') {
+          evidence.buttonCommits += 1
+          if (visible) evidence.buttonVisibleCommits += 1
+          return
+        }
+        evidence.bannerCommits += 1
+        if (visible) evidence.bannerWaitingCommits += 1
+      }
+
       // Defined here, not at factory scope: the button calls the commands
       // Remote, so it needs the client context that only `apply` receives.
       function RetryNowButton({ sessionId, useSession, t: translate }) {
         const running = useSession((snapshot) => snapshot?.running === true) === true
         const [pending, setPending] = React.useState(false)
         const [failure, setFailure] = React.useState(null)
+
+        // Commit evidence, not a render-phase side effect: the button returns
+        // null while idle, and this still records that it mounted and read props.
+        React.useEffect(() => {
+          markCommit('button', running)
+        }, [running])
 
         // A failure is transient feedback, not state: clear it so the button
         // returns to its normal posture without a second click.
@@ -266,6 +298,11 @@ window.__ModuleLoader__.load({
         const [pending, setPending] = React.useState(false)
         const [failure, setFailure] = React.useState(null)
 
+        // Commit evidence for the banner path, mirroring the button's probe.
+        React.useEffect(() => {
+          markCommit('banner', waiting !== null && waiting !== undefined)
+        }, [waiting])
+
         React.useEffect(() => {
           setPending(false)
           setFailure(null)
@@ -343,37 +380,122 @@ window.__ModuleLoader__.load({
         return () => tag.remove()
       }, ID + ': styles')
 
-      ctx.effect(
-        () =>
-          ctx.slots.inject('conversation.input.right', () =>
-            ctx.slots.register(
-              {
-                name: 'conversation.input.right',
-                id: 'retry-now',
-                order: 1100,
-                locale: NS,
-              },
-              RetryNowButton,
-            ),
+      ctx.effect(() => {
+        const dispose = ctx.slots.inject('conversation.input.right', () =>
+          ctx.slots.register(
+            {
+              name: 'conversation.input.right',
+              id: 'retry-now',
+              order: 1100,
+              locale: NS,
+            },
+            RetryNowButton,
           ),
-        ID + ': composer button',
-      )
+        )
+        evidence.buttonRegistered = true
+        return () => {
+          evidence.buttonRegistered = false
+          if (typeof dispose === 'function') dispose()
+        }
+      }, ID + ': composer button')
 
-      ctx.effect(
-        () =>
-          ctx.slots.inject('conversation.input.dock', () =>
-            ctx.slots.register(
-              {
-                name: 'conversation.input.dock',
-                id: 'retry-now-banner',
-                order: -100,
-                locale: NS,
-              },
-              ContinueBanner,
-            ),
+      ctx.effect(() => {
+        const dispose = ctx.slots.inject('conversation.input.dock', () =>
+          ctx.slots.register(
+            {
+              name: 'conversation.input.dock',
+              id: 'retry-now-banner',
+              order: -100,
+              locale: NS,
+            },
+            ContinueBanner,
           ),
-        ID + ': paused-turn banner',
-      )
+        )
+        evidence.bannerRegistered = true
+        return () => {
+          evidence.bannerRegistered = false
+          if (typeof dispose === 'function') dispose()
+        }
+      }, ID + ': paused-turn banner')
+
+      // Read-only health probe. A DSH upgrade can rename a seat, change a slot
+      // prop, or drop a projection; this reports what the running page really
+      // has, so the check is one Inspect query instead of a devtools session.
+      if (typeof ctx.inject === 'function') {
+        ctx.inject(['cordisInspect'], (scope) => {
+          scope.effect(() =>
+            scope.cordisInspect.register({
+              manifest: {
+                id: 'RetryNow',
+                description:
+                  'Live retry-now status: the composer button and paused-turn banner seats, their dictionaries, and whether the running page rendered them.',
+                methods: [
+                  {
+                    name: 'status',
+                    description:
+                      'Report both slot registrations, the stylesheet, the dictionaries, and the commit evidence each surface produced.',
+                    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+                    outputSchema: { description: 'JSON data owned by this inspect provider.' },
+                  },
+                ],
+              },
+              query(method) {
+                if (method !== 'status') throw new Error(`unknown RetryNow inspect method "${method}"`)
+                const rowOf = (slot, id) => {
+                  try {
+                    const slots = ctx.get('slots')
+                    const rows = typeof slots?.entries === 'function' ? slots.entries(slot) ?? [] : []
+                    const mine = rows.find(
+                      (row) => row !== null && typeof row === 'object' && row.options?.id === id,
+                    )
+                    if (mine === undefined) return null
+                    return {
+                      id: mine.options.id,
+                      order: typeof mine.options.order === 'number' ? mine.options.order : null,
+                      locale: typeof mine.options.locale === 'string' ? mine.options.locale : null,
+                    }
+                  } catch {
+                    return null
+                  }
+                }
+                let styles = false
+                try {
+                  styles =
+                    typeof document !== 'undefined' &&
+                    document.querySelector('style[data-plugin-css=' + JSON.stringify(ID + '/retry-now.css') + ']') !== null
+                } catch {
+                  styles = false
+                }
+                return {
+                  plugin: ID,
+                  command: COMMAND,
+                  slots: {
+                    button: {
+                      name: 'conversation.input.right',
+                      registered: evidence.buttonRegistered,
+                      row: rowOf('conversation.input.right', 'retry-now'),
+                    },
+                    banner: {
+                      name: 'conversation.input.dock',
+                      registered: evidence.bannerRegistered,
+                      row: rowOf('conversation.input.dock', 'retry-now-banner'),
+                    },
+                  },
+                  stylesheet: styles,
+                  dictionaries: { zh: Object.keys(zh).length, en: Object.keys(en).length },
+                  renders: {
+                    buttonCommits: evidence.buttonCommits,
+                    buttonVisibleCommits: evidence.buttonVisibleCommits,
+                    bannerCommits: evidence.bannerCommits,
+                    bannerWaitingCommits: evidence.bannerWaitingCommits,
+                    lastCommitAt: evidence.lastCommitAt === 0 ? null : new Date(evidence.lastCommitAt).toISOString(),
+                  },
+                }
+              },
+            }),
+          )
+        })
+      }
     }
 
     return { inject, apply }

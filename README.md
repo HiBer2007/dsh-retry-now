@@ -119,14 +119,20 @@ node test/client.test.mjs      # 浏览器半：两个槽位、仅运行时出�
 node test/loop.e2e.mjs         # 集成：用桌面版 app.asar 里的真实 agent loop / llm / session / 投影 / 工具表跑四个场景
 ```
 
-`loop.e2e.mjs` 从 `resources/app.asar` 就地解出宿主包（缓存到系统临时目录），挂载**真实的** agent loop、LLM 运行时、会话日志、会话投影、工具注册表、提示词组装与命令注册表，再挂一个可编排结局的假 provider：
+`loop.e2e.mjs` 从 `resources/app.asar` 就地解出宿主包（缓存到系统临时目录，**按归档的大小+mtime 作键**——升级 DSH 后会自动重新解出，不会拿旧包冒充新包；启动时会把 `@deepseek-ai/dsh-desktop-runtime` 的版本号打出来），挂载**真实的** agent loop、LLM 运行时、会话日志、会话投影、工具注册表、工具执行器、提示词组装与命令注册表，再挂一个可编排结局的假 provider：
 
 1. **静默请求**：发消息 → 第 1 次尝试卡住 → `/retry-now` → 第 2 次立刻派发；日志 `turn/start`、`step/start`、`user/message` 仍各 1 条。
 2. **终态失败**：第 1 次尝试以 `QUOTA` 结束 → 断言**没有** `turn/end`、**没有** `step/end`、`agent.status === 'running'`；投影与 wire 视图都是 `{waiting:{turn,step,code,message}}`；`/retry-now` → 第 2 次在同一 turn/step 派发、`llm/retry` 记录 `QUOTA`、投影清空；第 2 次正常收尾 → `turn/end: completed`、助手消息入历史。
 3. **暂停后停止**：失败暂停 → `agent.cancel` → `turn/end: {kind:'aborted', reason:{kind:'user'}}`，且没有重试标记。
 4. **子代理失败**：以 `origin: subagent` + `parentSession` 建一个子会话 → `QUOTA` 失败 → 子回合**不关闭**；父会话收到恰好 1 条 `agent-message` relay（含 `subagent_retry` 用法与失败原因），空闲的父代理被这条消息**唤醒**进入自己的回合；用真实工具表取到 `subagent_retry` 并执行 → 子代理第 2 次尝试在同一 turn/step 派发、`user/message` 仍只有 1 条、`llm/retry` 记录 `QUOTA`；第 2 次正常收尾 → 子回合 `completed`。
 
-已知的验证缺口：**界面外观（颜色、间距、深浅色主题、横幅在真实布局里的位置）没有在浏览器里看过** —— 当前环境没有浏览器控制，只能证明两个槽位注册正确、横幅按投影渲染、点击走真实命令通路。
+### 升级 DSH 后怎么确认它还有效
+
+1. 跑上面三条命令（`loop.e2e.mjs` 会自动重新解包并把版本号打出来，例如 `testing against @deepseek-ai/dsh-desktop-runtime@0.2.2-rc.5`）。
+2. 查 Host 行是否仍激活：`plugin_manager` 的 `list_plugins` 里找 `include:retry-now`，应为 `enabled: true` / `fiberPhase: active`。
+3. 查浏览器半边的**实际渲染**（无需 devtools）：`cordis_inspect_query` 调客户端只读 provider `RetryNow.status`，它直接读运行中的槽位注册表并回报两个座位的 `id/order`、样式表、字典键数，以及按钮/横幅的提交次数与「可见提交次数」（后者证明 `useSession`/`useProjection` 两个 prop 确实传进来了）。
+
+已知的验证缺口：**界面外观（颜色、间距、深浅色主题、横幅在真实布局里的位置）没有用眼睛看过** —— 当前环境没有浏览器控制，只能证明两个槽位注册正确、横幅按投影渲染、点击走真实命令通路，以及组件在运行中的页面上真的提交过。
 
 ## 相关
 

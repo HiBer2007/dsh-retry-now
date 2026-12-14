@@ -129,6 +129,13 @@ assert.deepEqual(bundle.inject, ['slots', 'locale', 'remote', 'remote.commands']
 const dictionaries = {}
 const registrations = []
 const calls = []
+const inspectProviders = []
+const inspectRegistry = {
+  register(provider) {
+    inspectProviders.push(provider)
+    return () => {}
+  },
+}
 const locale = {
   register(ns, dicts) {
     dictionaries[ns] = dicts
@@ -150,6 +157,12 @@ const ctx = {
       registrations.push({ options, component })
       return () => {}
     },
+    entries: (name) => registrations.filter((row) => row.options.name === name).map((row) => ({ options: row.options })),
+  },
+  get: (service) => (service === 'slots' ? ctx.slots : undefined),
+  inject: (services, callback) => {
+    if (services.includes('cordisInspect')) callback({ effect: ctx.effect, cordisInspect: inspectRegistry })
+    return { dispose() {} }
   },
   locale,
   remote: {
@@ -273,6 +286,32 @@ refusedBanner.element.props.children[3].props.onClick()
 await refusedBanner.settle()
 assert.equal(refusedBanner.element.props['data-failed'], 'true')
 assert.match(refusedBanner.element.props.title, /重试没有生效/)
+
+// ── the read-only health probe reports what the page actually has ──────────
+assert.equal(inspectProviders.length, 1, 'one client Inspect Provider is registered')
+const provider = inspectProviders[0]
+assert.equal(provider.manifest.id, 'RetryNow')
+assert.deepEqual(provider.manifest.methods.map((method) => method.name), ['status'])
+assert.throws(() => provider.query('other'), /unknown RetryNow inspect method/)
+
+const status = provider.query('status')
+assert.equal(status.plugin, '@local/dsh-retry-now')
+assert.equal(status.command, '/retry-now')
+assert.equal(status.slots.button.name, 'conversation.input.right')
+assert.equal(status.slots.button.registered, true)
+assert.equal(status.slots.button.row.id, 'retry-now')
+assert.equal(status.slots.button.row.order, 1100)
+assert.equal(status.slots.banner.name, 'conversation.input.dock')
+assert.equal(status.slots.banner.registered, true)
+assert.equal(status.slots.banner.row.id, 'retry-now-banner')
+assert.equal(status.slots.banner.row.order, -100)
+assert.deepEqual(status.dictionaries, { zh: 14, en: 14 })
+assert.equal(status.stylesheet, false, 'no document in this environment')
+assert.ok(status.renders.buttonCommits >= 1, 'the button really mounted')
+assert.ok(status.renders.buttonVisibleCommits >= 1, 'the running Session really got the button')
+assert.ok(status.renders.bannerCommits >= 1, 'the banner really mounted')
+assert.ok(status.renders.bannerWaitingCommits >= 1, 'a paused projection really reached the banner')
+assert.match(status.renders.lastCommitAt, /^\d{4}-\d{2}-\d{2}T/)
 
 console.log('client test OK')
 process.exit(0)
