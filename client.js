@@ -39,6 +39,17 @@ window.__ModuleLoader__.load({
       'banner.hint': '点「继续请求」重发同一个请求：仍是同一轮，不会插入用户消息；点停止则结束本轮。',
       'banner.action': '继续请求',
       'banner.pending': '正在继续…',
+      'auto.label': '自动重试',
+      'auto.aria': '自动重试模型请求失败',
+      'auto.titleOn': '自动重试已开启：任何模型请求失败后都会等待设定间隔再重试。',
+      'auto.titleOff': '自动重试已关闭：失败后停在横幅里等你决定。',
+      'auto.panel': '自动重试设置',
+      'auto.enabled': '开启自动重试',
+      'auto.delay': '等待间隔',
+      'auto.seconds': '{seconds} 秒',
+      'auto.hint': '模型请求失败后自动等待并重发同一请求；点停止仍会立即结束本轮。',
+      'auto.saving': '保存中…',
+      'auto.unavailable': '自动重试设置不可用',
       // Same wording the shipped turn-error row uses for these codes, so a
       // paused failure reads exactly like the failure it replaces.
       'failure.quota': '当前请求的额度已用尽',
@@ -59,6 +70,17 @@ window.__ModuleLoader__.load({
         'Continue re-sends the same request inside this turn and inserts no user message; Stop closes the turn instead.',
       'banner.action': 'Continue',
       'banner.pending': 'Continuing…',
+      'auto.label': 'Auto retry',
+      'auto.aria': 'Automatically retry failed model requests',
+      'auto.titleOn': 'Auto retry is on: a failed model request waits for the set interval and retries.',
+      'auto.titleOff': 'Auto retry is off: a failed turn waits in the banner for your decision.',
+      'auto.panel': 'Auto retry settings',
+      'auto.enabled': 'Enable auto retry',
+      'auto.delay': 'Wait interval',
+      'auto.seconds': '{seconds}s',
+      'auto.hint': 'A failed request is re-sent after the interval; Stop still ends the turn immediately.',
+      'auto.saving': 'Saving…',
+      'auto.unavailable': 'Auto retry settings are unavailable',
       'failure.quota': 'Request quota exhausted.',
       'failure.auth': 'API key is invalid',
       'failure.accountSignedOut': 'Stopped because you signed out of DeepSeek.',
@@ -105,6 +127,37 @@ window.__ModuleLoader__.load({
       '.dshrn_bannerAction:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}',
       '.dshrn_banner[data-failed="true"] .dshrn_bannerAction{border-color:var(--dsw-alias-state-error-primary);',
       'color:var(--dsw-alias-state-error-primary)}',
+      // Session-header switch: compact enough for the overflow-faded actions
+      // row, but a real switch with a visible track and knob.
+      '.dshrn_auto{display:inline-flex;align-items:center;gap:4px;flex:none}',
+      '.dshrn_switch{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 8px;',
+      'border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:transparent;',
+      'color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}',
+      '.dshrn_switch:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}',
+      '.dshrn_switch:disabled{cursor:progress;opacity:.55}',
+      '.dshrn_switch:focus-visible,.dshrn_autoMore:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
+      '.dshrn_track{position:relative;display:inline-block;width:22px;height:13px;flex:none;border-radius:999px;',
+      'background:var(--dsw-alias-interactive-bg-active);transition:background-color .12s ease}',
+      '.dshrn_switch[data-on="true"] .dshrn_track{background:var(--dsw-alias-brand-primary)}',
+      '.dshrn_knob{position:absolute;top:2px;left:2px;width:9px;height:9px;border-radius:50%;',
+      'background:var(--dsw-alias-bg-layer-1);transition:transform .12s ease}',
+      '.dshrn_switch[data-on="true"] .dshrn_knob{transform:translateX(9px)}',
+      '.dshrn_autoMore{height:24px;padding:0 6px;border:none;border-radius:var(--dsw-radius-sm);',
+      'background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;cursor:pointer}',
+      '.dshrn_autoMore:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+      // The header clips its own overflow, so the settings panel is portaled to
+      // the document body and pinned near the top edge of the window.
+      '.dshrn_autoPanel{position:fixed;top:64px;right:24px;z-index:2147483000;width:min(320px,calc(100vw - 32px));',
+      'max-height:min(50vh,420px);overflow:auto;box-sizing:border-box;padding:14px 16px;',
+      'border-radius:var(--dsw-radius-lg);border:1px solid var(--dsw-alias-border-l2);',
+      'background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1));',
+      'color:var(--dsw-alias-label-primary);box-shadow:var(--dsw-elevation-prominent);font-size:12px;line-height:1.6}',
+      '.dshrn_autoPanelTitle{font-size:13px;font-weight:700;margin:0 0 10px}',
+      '.dshrn_autoRow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0}',
+      '.dshrn_autoHint{color:var(--dsw-alias-label-secondary);font-size:11px;margin-top:8px}',
+      '.dshrn_autoError{color:var(--dsw-alias-state-error-primary);font-size:11px;margin-top:8px;white-space:pre-wrap}',
+      '.dshrn_slider{width:100%;margin:8px 0 2px;accent-color:var(--dsw-alias-brand-primary)}',
+      '.dshrn_autoValue{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}',
     ].join('')
 
     /**
@@ -179,6 +232,10 @@ window.__ModuleLoader__.load({
       const evidence = {
         buttonRegistered: false,
         bannerRegistered: false,
+        autoRegistered: false,
+        autoLoaded: false,
+        autoState: null,
+        autoError: null,
         buttonCommits: 0,
         buttonVisibleCommits: 0,
         bannerCommits: 0,
@@ -365,6 +422,209 @@ window.__ModuleLoader__.load({
         )
       }
 
+      /**
+       * Session-header auto-retry switch. The pill itself is the switch; the
+       * seconds button opens a small portaled settings card with the wait
+       * interval slider. The panel scrolls when the window is short.
+       */
+      function AutoRetryControl({ sessionId, useDocumentPortal, t: translate }) {
+        const Portal = typeof useDocumentPortal === 'function' ? useDocumentPortal() : null
+        const [settings, setSettings] = React.useState(null)
+        const [draftSeconds, setDraftSeconds] = React.useState(5)
+        const [open, setOpen] = React.useState(false)
+        const [saving, setSaving] = React.useState(false)
+        const [error, setError] = React.useState(null)
+        const timerRef = React.useRef(null)
+        const aliveRef = React.useRef(true)
+        const settingsRef = React.useRef(null)
+
+        React.useEffect(() => { settingsRef.current = settings }, [settings])
+
+        const load = React.useCallback(async () => {
+          try {
+            const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+            const response = await fetch(`/retry-now/auto${query}`, {
+              cache: 'no-store',
+              credentials: 'same-origin',
+              headers: { accept: 'application/json' },
+            })
+            const data = await response.json()
+            if (!data?.ok) throw new Error(data?.error ?? `HTTP ${response.status}`)
+            if (!aliveRef.current) return
+            const next = {
+              enabled: data.enabled === true,
+              delayMs: Number.isFinite(data.delayMs) ? data.delayMs : 5000,
+            }
+            setSettings(next)
+            settingsRef.current = next
+            setDraftSeconds(Math.max(1, Math.round(next.delayMs / 1000)))
+            evidence.autoState = { ...next }
+            evidence.autoLoaded = true
+          } catch (err) {
+            if (!aliveRef.current) return
+            setError(err instanceof Error ? err.message : String(err))
+            evidence.autoError = err instanceof Error ? err.message : String(err)
+          }
+        }, [sessionId])
+
+        React.useEffect(() => {
+          aliveRef.current = true
+          setSettings(null)
+          setError(null)
+          void load()
+          return () => {
+            aliveRef.current = false
+            if (timerRef.current !== null) clearTimeout(timerRef.current)
+          }
+        }, [load, sessionId])
+
+        React.useEffect(() => { setOpen(false) }, [sessionId])
+
+        const save = React.useCallback(async (patch) => {
+          const current = settingsRef.current
+          if (current === null) return
+          const next = {
+            enabled: patch.enabled === undefined ? current.enabled : patch.enabled === true,
+            delayMs: patch.delayMs === undefined ? current.delayMs : patch.delayMs,
+          }
+          settingsRef.current = next
+          setSettings(next)
+          setSaving(true)
+          setError(null)
+          try {
+            const response = await fetch('/retry-now/auto', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/json', accept: 'application/json' },
+              body: JSON.stringify({ sessionId, ...next }),
+            })
+            const data = await response.json()
+            if (!data?.ok) throw new Error(data?.error ?? `HTTP ${response.status}`)
+            const saved = { enabled: data.enabled === true, delayMs: Number(data.delayMs) || 5000 }
+            if (aliveRef.current) {
+              settingsRef.current = saved
+              setSettings(saved)
+              setDraftSeconds(Math.max(1, Math.round(saved.delayMs / 1000)))
+              evidence.autoState = { ...saved }
+            }
+          } catch (err) {
+            if (!aliveRef.current) return
+            setError(err instanceof Error ? err.message : String(err))
+            evidence.autoError = err instanceof Error ? err.message : String(err)
+            void load()
+          } finally {
+            if (aliveRef.current) setSaving(false)
+          }
+        }, [sessionId, load])
+
+        const queueDelay = (value) => {
+          const seconds = Math.min(60, Math.max(1, Math.round(Number(value) || 5)))
+          setDraftSeconds(seconds)
+          if (timerRef.current !== null) clearTimeout(timerRef.current)
+          timerRef.current = setTimeout(() => {
+            timerRef.current = null
+            void save({ delayMs: seconds * 1000 })
+          }, 250)
+        }
+
+        const enabled = settings?.enabled === true
+        const unavailable = settings === null
+        const busy = saving || unavailable
+        const track = h('span', { className: 'dshrn_track', 'aria-hidden': true }, h('span', { className: 'dshrn_knob' }))
+        const pill = h(
+          'div',
+          { className: 'dshrn_auto' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshrn_switch',
+              role: 'switch',
+              'aria-checked': enabled ? 'true' : 'false',
+              'aria-label': translate('auto.aria'),
+              title: enabled ? translate('auto.titleOn') : translate('auto.titleOff'),
+              'data-on': enabled ? 'true' : 'false',
+              'data-testid': 'retry-now-auto-switch',
+              disabled: busy,
+              onClick: () => { if (!busy) void save({ enabled: !enabled }) },
+            },
+            track,
+            h('span', null, translate('auto.label')),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dshrn_autoMore',
+              title: translate('auto.panel'),
+              'aria-haspopup': 'dialog',
+              'aria-expanded': open ? 'true' : 'false',
+              disabled: unavailable,
+              onClick: () => setOpen((value) => !value),
+            },
+            translate('auto.seconds', { seconds: draftSeconds }),
+          ),
+        )
+
+        if (!open) return pill
+        const panel = h(
+          'div',
+          {
+            className: 'dshrn_autoPanel',
+            role: 'dialog',
+            'aria-label': translate('auto.panel'),
+            'data-testid': 'retry-now-auto-panel',
+          },
+          h('div', { className: 'dshrn_autoPanelTitle' }, translate('auto.panel')),
+          h(
+            'div',
+            { className: 'dshrn_autoRow' },
+            h('span', null, translate('auto.enabled')),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dshrn_switch',
+                role: 'switch',
+                'aria-checked': enabled ? 'true' : 'false',
+                disabled: busy,
+                'data-on': enabled ? 'true' : 'false',
+                title: enabled ? translate('auto.titleOn') : translate('auto.titleOff'),
+                onClick: () => { if (!busy) void save({ enabled: !enabled }) },
+              },
+              track,
+            ),
+          ),
+          h(
+            'div',
+            { className: 'dshrn_autoRow' },
+            h('span', null, translate('auto.delay')),
+            h('span', { className: 'dshrn_autoValue' }, translate('auto.seconds', { seconds: draftSeconds })),
+          ),
+          h('input', {
+            type: 'range',
+            className: 'dshrn_slider',
+            min: 1,
+            max: 60,
+            step: 1,
+            value: draftSeconds,
+            'aria-label': translate('auto.delay'),
+            disabled: unavailable,
+            onChange: (event) => queueDelay(event.target.value),
+          }),
+          h('div', { className: 'dshrn_autoHint' }, translate('auto.hint')),
+          error === null
+            ? null
+            : h('div', { className: 'dshrn_autoError' }, error),
+        )
+        return h(
+          React.Fragment,
+          null,
+          pill,
+          Portal !== null ? h(Portal, null, panel) : panel,
+        )
+      }
+
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), ID + ': dictionaries')
 
       ctx.effect(() => {
@@ -417,6 +677,25 @@ window.__ModuleLoader__.load({
           if (typeof dispose === 'function') dispose()
         }
       }, ID + ': paused-turn banner')
+
+      ctx.effect(() => {
+        const dispose = ctx.slots.inject('conversation.session.header.actions', () =>
+          ctx.slots.register(
+            {
+              name: 'conversation.session.header.actions',
+              id: 'retry-now-auto',
+              order: 8,
+              locale: NS,
+            },
+            AutoRetryControl,
+          ),
+        )
+        evidence.autoRegistered = true
+        return () => {
+          evidence.autoRegistered = false
+          if (typeof dispose === 'function') dispose()
+        }
+      }, ID + ': auto retry switch')
 
       // Read-only health probe. A DSH upgrade can rename a seat, change a slot
       // prop, or drop a projection; this reports what the running page really
@@ -479,6 +758,14 @@ window.__ModuleLoader__.load({
                       name: 'conversation.input.dock',
                       registered: evidence.bannerRegistered,
                       row: rowOf('conversation.input.dock', 'retry-now-banner'),
+                    },
+                    auto: {
+                      name: 'conversation.session.header.actions',
+                      registered: evidence.autoRegistered,
+                      row: rowOf('conversation.session.header.actions', 'retry-now-auto'),
+                      loaded: evidence.autoLoaded,
+                      state: evidence.autoState,
+                      error: evidence.autoError,
                     },
                   },
                   stylesheet: styles,

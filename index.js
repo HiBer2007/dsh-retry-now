@@ -40,12 +40,15 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import { dirname, join } from 'node:path'
 
 /** Plugin name shown by loader diagnostics. */
 export const name = 'retry-now'
 
 /** Host services this row needs before it activates. */
-export const inject = ['commands', 'llm', 'sessionProjections']
+export const inject = ['commands', 'llm', 'sessionProjections', 'webServer']
 
 /** The `/retry-now` command name; the browser half calls exactly this line. */
 const COMMAND = 'retry-now'
@@ -82,6 +85,13 @@ const TOOL = 'subagent_retry'
  * continues in place; one that never answers must not leave the child resident.
  */
 const DEFAULT_SUBAGENT_PAUSE_MS = 10 * 60 * 1000
+
+/** Default wait between automatic retries when the switch is on. */
+const DEFAULT_AUTO_RETRY_DELAY_MS = 5000
+
+/** Bounds for the automatic-retry wait interval. */
+const AUTO_RETRY_MIN_MS = 1000
+const AUTO_RETRY_MAX_MS = 60000
 
 /** Bound one failure message before it enters a parent's context. */
 const MAX_FAILURE_CHARS = 300
@@ -165,6 +175,87 @@ export function apply(ctx, config) {
       : DEFAULT_SUBAGENT_PAUSE_MS
 
   /**
+   * Per-Session automatic-retry settings. The file is deliberately small and
+   * local: it is user-owned state, not Session history. A Session without an
+   * entry is off with a five-second wait.
+   */
+  const settingsPath = () => {
+    const home = process.env.DSH_HOME && process.env.DSH_HOME.length > 0 ? process.env.DSH_HOME : join(os.homedir(), '.dsh')
+    return join(home, 'retry-now.json')
+  }
+  let autoSettings = loadAutoSettings()
+
+  function normalizeDelay(value) {
+    const number = Number(value)
+    if (!Number.isFinite(number)) return DEFAULT_AUTO_RETRY_DELAY_MS
+    return Math.min(AUTO_RETRY_MAX_MS, Math.max(AUTO_RETRY_MIN_MS, Math.floor(number)))
+  }
+
+  function loadAutoSettings() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'))
+      const sessions = parsed?.sessions
+      return sessions !== null && typeof sessions === 'object' && !Array.isArray(sessions) ? { ...sessions } : {}
+    } catch {
+      return {}
+    }
+  }
+
+  function settingsFor(sessionId) {
+    const entry = typeof sessionId === 'string' ? autoSettings[sessionId] : undefined
+    return {
+      enabled: entry?.enabled === true,
+      delayMs: normalizeDelay(entry?.delayMs),
+    }
+  }
+
+  function saveSettings() {
+    try {
+      const file = settingsPath()
+      fs.mkdirSync(dirname(file), { recursive: true })
+      fs.writeFileSync(file, JSON.stringify({ version: 1, sessions: autoSettings, updatedAt: new Date().toISOString() }, null, 2))
+    } catch {
+      /* settings are optional; a read-only home keeps the in-memory value */
+    }
+  }
+
+  function setSettingsFor(sessionId, patch) {
+    if (typeof sessionId !== 'string' || sessionId === '') {
+      throw new Error('automatic retry settings need a Session id')
+    }
+    const current = settingsFor(sessionId)
+    const next = {
+      enabled: patch?.enabled === undefined ? current.enabled : patch.enabled === true,
+      delayMs: patch?.delayMs === undefined ? current.delayMs : normalizeDelay(patch.delayMs),
+    }
+    autoSettings = { ...autoSettings, [sessionId]: next }
+    saveSettings()
+    return next
+  }
+
+  /** Wait for the interval, returning false when the Turn was stopped first. */
+  function waitForAutoRetry(delayMs, signal) {
+    return new Promise((resolve) => {
+      if (signal?.aborted === true) {
+        resolve(false)
+        return
+      }
+      let done = false
+      let timer
+      const finish = (waited) => {
+        if (done) return
+        done = true
+        if (timer !== undefined) clearTimeout(timer)
+        signal?.removeEventListener?.('abort', onAbort)
+        resolve(waited)
+      }
+      const onAbort = () => finish(false)
+      timer = setTimeout(() => finish(true), delayMs)
+      signal?.addEventListener?.('abort', onAbort, { once: true })
+    })
+  }
+
+  /**
    * Signals the loop is about to dispatch a request under. `agent/request` runs
    * immediately before every attempt (retries included) and hands over the exact
    * AbortSignal that later appears on the request, so this is an exact map.
@@ -204,7 +295,7 @@ export function apply(ctx, config) {
    * @param agent - Agent whose Session log records the attempt.
    * @param step - the durable turn/step being retried and the failure that caused it.
    */
-  function appendRetryMarkers(agent, { turn, step, provider, failure }) {
+  function appendRetryMarkers(agent, { turn, step, provider, failure }, delayMs = 0) {
     if (agent === undefined || agent === null || agent.session === undefined) return
     const chain = chainFor(agent.id, turn, step)
     // The loop re-runs the step either way; the two markers are what the Chat
@@ -217,7 +308,7 @@ export function apply(ctx, config) {
       mode: 'always',
       policyKey: POLICY_KEY,
       retry: chain.retry,
-      delayMs: 0,
+      delayMs,
       failure: { code: failure.code, message: failure.message },
     })
     agent.session.append('llm/retry-started', {
@@ -460,8 +551,8 @@ export function apply(ctx, config) {
 
   // 0. The durable view the composer banner reads: the failure a Turn is paused on.
   ctx.effect(
-    () =>
-      ctx.sessionProjections.register({
+    () => {
+      const registration = ctx.sessionProjections.register({
         key: KEY,
         stateVersion: 1,
         stateSchema,
@@ -496,9 +587,66 @@ export function apply(ctx, config) {
           viewSchema: stateSchema,
           view: (state) => (state.waiting === null ? IDLE_VIEW : { waiting: { ...state.waiting } }),
         },
-      }),
+      })
+      // 0.3 returns an awaitable registration; awaiting only observes readiness.
+      // The callable value remains the disposer, so both shapes are accepted.
+      void Promise.resolve(registration).catch((error) => {
+        ctx.logger?.warn?.(`retry-now: projection registration failed: ${String(error)}`)
+      })
+      return () => {
+        try {
+          const disposed = typeof registration === 'function'
+            ? registration()
+            : registration?.dispose?.()
+          void Promise.resolve(disposed).catch(() => {})
+        } catch {}
+      }
+    },
     'retry-now: paused-failure projection',
   )
+
+  // Per-Session automatic-retry switch and wait interval. The browser control
+  // in the Session header reads and writes this route; the Host half above
+  // reads the same in-memory map when a model request fails.
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/retry-now/auto',
+    handler: async (request, response) => {
+      const send = (status, value) => {
+        response.statusCode = status
+        response.setHeader('content-type', 'application/json; charset=utf-8')
+        response.setHeader('cache-control', 'no-store')
+        response.end(JSON.stringify(value))
+      }
+      const rejection = ctx.get('connection')?.requestRejection?.(request)
+      if (rejection !== undefined) {
+        response.statusCode = rejection
+        response.setHeader('content-type', 'text/plain; charset=utf-8')
+        response.setHeader('cache-control', 'no-store')
+        response.end('retry-now: authenticated browser session required\n')
+        return
+      }
+      try {
+        const url = new URL(request.url ?? '/retry-now/auto', 'http://127.0.0.1')
+        let sessionId = url.searchParams.get('sessionId') ?? ''
+        if (request.method === 'GET') {
+          send(200, { ok: true, sessionId, ...settingsFor(sessionId) })
+          return
+        }
+        if (request.method !== 'POST') {
+          send(405, { ok: false, error: 'only GET and POST are supported' })
+          return
+        }
+        const body = await readRequestBody(request)
+        const payload = body.trim() ? JSON.parse(body) : {}
+        if (typeof payload.sessionId === 'string' && payload.sessionId !== '') sessionId = payload.sessionId
+        const next = setSettingsFor(sessionId, { enabled: payload.enabled, delayMs: payload.delayMs })
+        send(200, { ok: true, sessionId, ...next })
+      } catch (error) {
+        send(200, { ok: false, error: error instanceof Error ? error.message : String(error) })
+      }
+    },
+  }), 'retry-now: automatic retry settings route')
 
   // 1. Remember which Agent each request signal belongs to.
   ctx.on('agent/request', (payload, next) => {
@@ -563,8 +711,28 @@ export function apply(ctx, config) {
       // delegating first keeps the shipped retry policies in charge of real ones.
       const downstream = await next()
       if (downstream !== undefined && downstream !== null) return downstream
-      if (!parkFailures) return undefined
       if (payload === null || typeof payload !== 'object' || payload.agent === undefined) return undefined
+      const sessionId = payload.agent.id
+      const auto = settingsFor(sessionId)
+      if (auto.enabled) {
+        // Any terminal model failure re-runs the same request after the
+        // user-set interval. The delay respects the Turn's abort signal, so
+        // Stop still ends the Turn immediately.
+        const waited = await waitForAutoRetry(auto.delayMs, payload.signal)
+        if (waited !== true) return undefined
+        appendRetryMarkers(
+          payload.agent,
+          {
+            turn: payload.turn,
+            step: payload.step,
+            provider: payload.provider,
+            failure: payload.failure ?? { code: '', message: 'model request failed' },
+          },
+          auto.delayMs,
+        )
+        return { kind: 'retry' }
+      }
+      if (!parkFailures) return undefined
       return park(payload)
     },
     { prepend: true },
@@ -668,12 +836,32 @@ export function apply(ctx, config) {
     }
   })
 
-  // 6. Unloading the row must not leave an awaited request or a paused Turn behind.
+  // 6. A paused Turn is released when the row unloads. Live streams are NOT
+  //    stopped here: stopping one fabricates the RETRY_NOW failure below, and
+  //    once the row's request-error listener is gone that failure becomes a
+  //    terminal red turn error. Let the shipped loop finish or abort the
+  //    in-flight request instead; a reload then keeps the same request alive.
   ctx.effect(() => () => {
-    for (const live of streams.values()) for (const controller of live) controller.stop()
     for (const paused of parks.values()) paused.settle(false)
     streams.clear()
     parks.clear()
     chains.clear()
   }, 'retry-now: release tracked work on unload')
+}
+
+/** Read one small JSON request body. */
+function readRequestBody(request) {
+  return new Promise((resolve, reject) => {
+    let body = ''
+    request.setEncoding('utf8')
+    request.on('data', (chunk) => {
+      body += chunk
+      if (body.length > 64 * 1024) {
+        reject(new Error('request body too large'))
+        request.destroy()
+      }
+    })
+    request.on('end', () => resolve(body))
+    request.on('error', reject)
+  })
 }

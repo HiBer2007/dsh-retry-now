@@ -9,6 +9,9 @@
 //
 //   node test/host.test.mjs
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { apply, inject, name } from '../index.js'
 
 /**
@@ -23,6 +26,7 @@ function harness(config, services = {}) {
   const disposers = []
   const tools = []
   const agents = new Map()
+  const routes = []
   const ctx = {
     logger: { warn() {} },
     on(event, listener, options) {
@@ -65,6 +69,12 @@ function harness(config, services = {}) {
         return () => {}
       },
     },
+    webServer: {
+      register(route) {
+        routes.push(route)
+        return () => {}
+      },
+    },
     sessionProjections: {
       register(definition) {
         projections.set(definition.key, definition)
@@ -73,7 +83,7 @@ function harness(config, services = {}) {
     },
   }
   apply(ctx, config)
-  return { ctx, listeners, commands, projections, disposers, tools, agents }
+  return { ctx, listeners, commands, projections, disposers, tools, agents, routes }
 }
 
 /** A request signal the fake loop pretends to own. */
@@ -162,7 +172,7 @@ async function drain(stream) {
 const { ctx, listeners, commands, projections, disposers, tools, agents } = harness({})
 
 assert.equal(name, 'retry-now')
-assert.deepEqual(inject, ['commands', 'llm', 'sessionProjections'])
+  assert.deepEqual(inject, ['commands', 'llm', 'sessionProjections', 'webServer'])
 assert.deepEqual([...listeners.keys()].sort(), ['agent/request', 'agent/request-error', 'llm/stream'])
 assert.equal(commands.length, 1, 'exactly one command registered')
 assert.equal(commands[0].name, 'retry-now')
@@ -561,6 +571,34 @@ assert.match(namedParent.deliveries[0].message.content.map((block) => block.text
 const byName = await namedHarness.tools[0].execute({ target: 'reviewer' }, { agent: namedParent })
 assert.match(byName.outcome, /Continuing reviewer/)
 assert.deepEqual(await namedPark, { kind: 'retry' })
+
+// ── per-Session auto retry waits, then re-runs the same request ─────────────
+const autoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'retry-now-auto-'))
+fs.writeFileSync(path.join(autoHome, 'retry-now.json'), JSON.stringify({
+  version: 1,
+  sessions: { 'session-auto': { enabled: true, delayMs: 1000 } },
+}))
+const previousHome = process.env.DSH_HOME
+process.env.DSH_HOME = autoHome
+const autoHarness = harness({})
+const autoAgent = fakeAgent('session-auto')
+const autoStarted = Date.now()
+const autoResult = await autoHarness.listeners.get('agent/request-error').listener(
+  {
+    agent: autoAgent,
+    turn: 3,
+    step: 1,
+    provider: 'deepseek',
+    failure: { code: 'QUOTA', message: 'quota exhausted' },
+    signal: new AbortController().signal,
+  },
+  () => Promise.resolve(undefined),
+)
+assert.deepEqual(autoResult, { kind: 'retry' }, 'an enabled Session retries automatically')
+assert.ok(Date.now() - autoStarted >= 1000, 'the configured wait interval elapsed first')
+assert.equal(autoAgent.events.find((event) => event.type === 'llm/retry')?.data.delayMs, 1000)
+if (previousHome === undefined) delete process.env.DSH_HOME
+else process.env.DSH_HOME = previousHome
 
 // ── unload stops whatever is still awaited and releases any paused turn ─────
 const unloadAgent = fakeAgent('session-unload')
